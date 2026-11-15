@@ -1,431 +1,778 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""Run model counters on four in-memory exact-cover CNF encodings."""
 
-import os
-import random
-import subprocess
-import resource
-import csv
-import re
+from __future__ import annotations
+
 import argparse
-from pathlib import Path
+import csv
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
-# =========================
-# 配置: 求解器定义与正则规则
-# =========================
-SOLVERS = {
-    "d4": {
-        "cmd": ["./d4", "-mc", "{file}"],
-        "time_re": re.compile(r"c\s+Final time:\s+([\d.]+)"),
-        "sol_re": re.compile(r"^s\s+(\d+)", re.MULTILINE),
-        "decision_re": re.compile(r"c\s+Number of decision:\s+(\d+)")
-    },
-    "sharpsat-td": {
-        "cmd": ["./sharpSAT", "-decot", "0.01", "-decow", "100", "-tmpdir", ".", "-cs", "3500", "{file}"],
-        "time_re": re.compile(r"c\s+o\s+Solved in\s+([\d.]+)\s+seconds"),
-        "sol_re": re.compile(r"c\s+s\s+exact arb int\s+(-?\d+)")
-    },
-    "exactMC": {
-        "cmd": ["./exactMC", "ExactMC", "{file}"],
-        "time_re": re.compile(r"Total time cost:\s+([\d.]+)"),
-        "sol_re": re.compile(r"Number of models:\s+(-?\d+)")
-    },
-    "ganak": {
-        "cmd": ["./ganak", "--mode", "0", "--appmct", "60", "--arjun", "0", "--puura", "0", "--vivif", "0", "--td", "0", "{file}"],
-        "time_re": re.compile(r"c\s+o\s+Total time \[Arjun\+GANAK\]:\s*([\d.]+)"),
-        "sol_re": re.compile(r"c\s+s\s+(?:exact|approx)\s+arb\s+int\s+(-?\d+)"),
-        "sol_re_fallback": re.compile(r"c\s+o\s+intermediate count:\s*(-?\d+)")
-    },
-    "dmc": {
-        "cmd": ["mpirun", "-np", "4", "./DeMoniaC", "-dmc", "{file}"],
-        "time_re": re.compile(r"c\s+\[WORKER\s+\d+\]\s+Final time:\s+([\d.]+)"),
-        "sol_re": re.compile(r"^s\s+(-?\d+)", re.MULTILINE)
-    }
-}
 
-# INPUT_FOLDERS = ["data/bitwise", "data/pairwise", "data/ladder", "data/matrix"]
-INPUT_FOLDERS = ["data/matrix"]
-
-# 预期的编码类型（对应文件夹名称）
-ENCODINGS = ["matrix"]
+MC_ROOT = Path(__file__).resolve().parent
+WORKSPACE = MC_ROOT.parent
+ALGORITHM_ROOT = WORKSPACE / "Algorithm_DXD"
+MATRIX_MODULE_PATH = ALGORITHM_ROOT / "data" / "ToCnf" / "matrix_to_cnf.py"
+MANIFEST_PATH = ALGORITHM_ROOT / "data" / "benchmarks" / "benchmark_manifest.csv"
+DEFAULT_RESULTS = MC_ROOT / "results"
+ENCODINGS = ("pairwise", "ladder", "bitwise", "matrix")
+SOLVER_ORDER = (
+    "d4",
+    "sharpSAT-td",
+    "exactMC",
+    "ganak",
+    "dmc",
+    "countAntom",
+    "discount",
+)
 
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+TIME_PATTERNS = {
+    "d4": re.compile(r"c\s+Final time:\s+([\d.eE+-]+)"),
+    "sharpSAT-td": re.compile(r"c\s+o\s+Solved in\s+([\d.eE+-]+)\s+seconds"),
+    "exactMC": re.compile(r"Total time cost:\s*([\d.eE+-]+)"),
+    "ganak": re.compile(r"c\s+o\s+Total time \[Arjun\+GANAK\]:\s*([\d.eE+-]+)"),
+    "dmc": re.compile(r"c\s+\[WORKER\s+\d+\]\s+Final time:\s*([\d.eE+-]+)"),
+    "countAntom": re.compile(r"c\s+(?:wall clock|cpu)\s+time\.+:\s*([\d.eE+-]+)"),
+}
+SOLUTION_PATTERNS = {
+    "d4": re.compile(r"^s\s+(-?\d+)\s*$", re.MULTILINE),
+    "sharpSAT-td": re.compile(r"c\s+s\s+exact\s+arb\s+int\s+(-?\d+)"),
+    "exactMC": re.compile(r"Number of models:\s*(-?\d+)"),
+    "ganak": re.compile(r"c\s+s\s+exact\s+arb\s+int\s+(-?\d+)"),
+    "dmc": re.compile(r"^s\s+(-?\d+)\s*$", re.MULTILINE),
+    "countAntom": re.compile(r"c\s+model count\.+:\s*(-?\d+)"),
+    "discount": re.compile(r"^s\s+(-?\d+)\s*$", re.MULTILINE),
+}
+FALLBACK_SOLUTION_PATTERNS = {
+    "ganak": re.compile(r"c\s+o\s+intermediate count:\s*(-?\d+)"),
+}
+DECISION_PATTERNS = {
+    "d4": re.compile(r"c\s+Number of decision:\s*(\d+)"),
+}
+
+
+@dataclass(frozen=True)
+class SolverConfig:
+    command: tuple[str, ...]
+    success_returncodes: tuple[int, ...] = (0,)
+    requires_flow_cutter: bool = False
+
+
+SOLVERS = {
+    "d4": SolverConfig((str(MC_ROOT / "d4"), "-mc", "{file}")),
+    "sharpSAT-td": SolverConfig(
+        (
+            str(MC_ROOT / "sharpSAT"),
+            "-decot",
+            "0.01",
+            "-decow",
+            "100",
+            "-tmpdir",
+            "{tmpdir}",
+            "-cs",
+            "3500",
+            "{file}",
+        ),
+        requires_flow_cutter=True,
+    ),
+    "exactMC": SolverConfig((str(MC_ROOT / "exactMC"), "ExactMC", "{file}")),
+    "ganak": SolverConfig(
+        (
+            str(MC_ROOT / "ganak"),
+            "--mode",
+            "0",
+            "--threads",
+            "1",
+            "--appmct",
+            "60",
+            "--arjun",
+            "0",
+            "--puura",
+            "0",
+            "--vivif",
+            "0",
+            "--td",
+            "0",
+            "{file}",
+        )
+    ),
+    "dmc": SolverConfig(
+        ("mpirun", "-np", "8", str(MC_ROOT / "DeMoniaC"), "-dmc", "{file}")
+    ),
+    "countAntom": SolverConfig(
+        (str(MC_ROOT / "countAntom"), "--noThreads=1", "{file}"),
+        success_returncodes=(0, 10),
+    ),
+    "discount": SolverConfig(
+        (
+            "mpirun",
+            "-np",
+            "4",
+            str(MC_ROOT / "discount" / "build" / "discount"),
+            "-m",
+            "counter",
+            "-i",
+            "{file}",
+        )
+    ),
+}
+
+
+def load_matrix_module():
+    spec = importlib.util.spec_from_file_location(
+        "matrix_to_cnf", MATRIX_MODULE_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot import {MATRIX_MODULE_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_manifest() -> list[dict[str, str]]:
+    with MANIFEST_PATH.open(encoding="utf-8", newline="") as stream:
+        rows = [
+            row for row in csv.DictReader(stream) if row["dataset"] == "new"
+        ]
+    if not rows:
+        raise ValueError("the benchmark manifest has no new ROME entries")
+    return rows
+
+
+def read_case_names(path: Path) -> set[str]:
+    names = {
+        token
+        for line in path.read_text(encoding="utf-8").splitlines()
+        for token in re.split(r"[,\s]+", line)
+        if token
+    }
+    if not names:
+        raise ValueError(f"case list is empty: {path}")
+    return names
+
+
+def select_cases(case_file: Path | None, limit: int) -> list[dict[str, str]]:
+    rows = read_manifest()
+    if case_file is not None:
+        names = read_case_names(case_file)
+        rows = [row for row in rows if row["instance"] in names]
+        found = {row["instance"] for row in rows}
+        missing = sorted(names - found)
+        if missing:
+            raise ValueError(f"cases not found in new ROME set: {', '.join(missing)}")
+    rows.sort(key=lambda row: row["instance"])
+    if limit > 0:
+        rows = rows[:limit]
+    return rows
 
 
 def strip_ansi(text: str) -> str:
-    """移除 ANSI 颜色/控制字符，避免正则匹配失败"""
     return ANSI_ESCAPE_RE.sub("", text)
 
 
-def format_time(val: str):
-    """将时间字符串格式化为 3 位小数；失败则返回 None"""
-    try:
-        return f"{float(val):.3f}"
-    except (TypeError, ValueError):
-        return None
+def parse_output(solver: str, output: str) -> tuple[str, str, str]:
+    clean = strip_ansi(output)
+    time_matches = TIME_PATTERNS.get(
+        solver, re.compile(r"(?!x)x")
+    ).findall(clean)
+    count_matches = SOLUTION_PATTERNS[solver].findall(clean)
+    if not count_matches and solver in FALLBACK_SOLUTION_PATTERNS:
+        count_matches = FALLBACK_SOLUTION_PATTERNS[solver].findall(clean)
+    decision_matches = DECISION_PATTERNS.get(solver, re.compile(r"(?!x)x")).findall(
+        clean
+    )
+    return (
+        time_matches[-1] if time_matches else "",
+        count_matches[-1] if count_matches else "",
+        decision_matches[-1] if decision_matches else "",
+    )
 
 
-def parse_output(output: str, solver_name: str):
-    """根据求解器规则解析控制台输出"""
-    rules = SOLVERS[solver_name]
-    output = strip_ansi(output)
-
-    time_val = None
-    sol_val = None
-    decisions_val = None
-
-    # decisions: 目前只有 d4 解析
-    if solver_name == "d4" and "decision_re" in rules:
-        matches = rules["decision_re"].findall(output)
-        if matches:
-            decisions_val = matches[-1]
-
-    # time
-    time_matches = rules["time_re"].findall(output)
-    if time_matches:
-        if solver_name == "dmc":
+def call_solver(
+    solver: str,
+    cnf_path: str,
+    timeout: int,
+    memory_gb: int,
+    solver_jobs,
+) -> dict[str, str]:
+    config = SOLVERS[solver]
+    with solver_jobs:
+        temp_dir = tempfile.mkdtemp(prefix=f"mc_{solver}_", dir="/tmp")
+        try:
+            command = [
+                part.format(file=cnf_path, tmpdir=temp_dir)
+                for part in config.command
+            ]
+            if memory_gb > 0 and shutil.which("prlimit"):
+                command = [
+                    "prlimit",
+                    f"--as={memory_gb * 1024 * 1024 * 1024}",
+                    "--",
+                    *command,
+                ]
+            env = os.environ.copy()
+            env["PATH"] = str(MC_ROOT) + os.pathsep + env.get("PATH", "")
+            started = time.perf_counter()
+            process = subprocess.Popen(
+                command,
+                cwd=temp_dir,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
             try:
-                time_val = f"{max(float(x) for x in time_matches):.3f}"
-            except ValueError:
-                time_val = None
-        else:
-            time_val = format_time(time_matches[-1])
+                output, _ = process.communicate(timeout=timeout)
+                exit_code: int | None = process.returncode
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                output, _ = process.communicate()
+                exit_code = None
+                output += f"\n[experiment] solver timeout after {timeout}s\n"
+            wall_time = time.perf_counter() - started
+            time_value, solutions, decisions = parse_output(solver, output)
+            lower = strip_ansi(output).lower()
+            if exit_code is None:
+                status = "timeout"
+            elif any(
+                marker in lower
+                for marker in ("bad_alloc", "out of memory", "memory limit")
+            ):
+                status = "memout"
+            elif exit_code not in config.success_returncodes:
+                status = "error"
+            elif solutions:
+                status = "success"
+            else:
+                status = "incomplete"
+            return {
+                "status": status,
+                "time_s": time_value,
+                "wall_time_s": f"{wall_time:.6f}",
+                "solutions": solutions,
+                "decisions": decisions,
+                "exit_code": "" if exit_code is None else str(exit_code),
+                "error": (
+                    ""
+                    if status == "success"
+                    else " | ".join(
+                        strip_ansi(output).strip().splitlines()[-3:]
+                    )[:1000]
+                ),
+            }
+        except Exception as error:
+            return {
+                "status": "error",
+                "time_s": "",
+                "wall_time_s": "",
+                "solutions": "",
+                "decisions": "",
+                "exit_code": "",
+                "error": str(error),
+            }
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
-    # solution
-    sol_matches = rules["sol_re"].findall(output)
-    if sol_matches:
-        sol_val = sol_matches[-1]
-    elif "sol_re_fallback" in rules:
-        fallback_matches = rules["sol_re_fallback"].findall(output)
-        if fallback_matches:
-            sol_val = fallback_matches[-1]
 
-    return time_val, sol_val, decisions_val
+def process_case(
+    case: dict[str, str],
+    solvers: list[str],
+    timeout: int,
+    memory_gb: int,
+    solver_jobs_count: int,
+) -> list[dict[str, str]]:
+    import threading
 
-def limit_memory():
-    """设置子进程虚拟内存上限为 15GB"""
-    # 15 GB 转换为 Bytes
-    max_memory_bytes = 15 * 1024 * 1024 * 1024 
-    # 设置虚拟内存地址空间大小限制 (软限制, 硬限制)
-    resource.setrlimit(resource.RLIMIT_AS, (max_memory_bytes, max_memory_bytes))
-
-def run_solver(solver_name: str, filepath: str, timeout: int):
-    """执行单个求解器并返回结果"""
-    cmd_template = SOLVERS[solver_name]["cmd"]
-    cmd = [part.format(file=filepath) for part in cmd_template]
-
-    print(f"  执行: {' '.join(cmd)}")
-
+    matrix_module = load_matrix_module()
+    input_path = ALGORITHM_ROOT / case["path"]
+    sets, num_points, num_rows = matrix_module.read_exact_cover_matrix(
+        str(input_path)
+    )
+    rows: list[dict[str, str]] = []
+    fds: dict[str, int] = {}
+    encoding_rows: dict[str, dict[str, str]] = {}
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            encoding="utf-8",
-            errors="replace",
-            preexec_fn=limit_memory
+        for encoding in ENCODINGS:
+            started = time.perf_counter()
+            try:
+                fd, total_vars, clause_count = (
+                    matrix_module.encode_exact_cover_to_memfd(
+                        sets, num_points, encoding
+                    )
+                )
+                fds[encoding] = fd
+                encoding_rows[encoding] = {
+                    "status": "success",
+                    "encoding_time_s": f"{time.perf_counter() - started:.6f}",
+                    "cnf_vars": str(total_vars),
+                    "cnf_clauses": str(clause_count),
+                    "error": "",
+                }
+            except Exception as error:
+                encoding_rows[encoding] = {
+                    "status": "encoding_error",
+                    "encoding_time_s": f"{time.perf_counter() - started:.6f}",
+                    "cnf_vars": "",
+                    "cnf_clauses": "",
+                    "error": str(error),
+                }
+
+        semaphore = threading.Semaphore(solver_jobs_count)
+
+        def run_solver_encodings(solver: str):
+            local_rows = []
+            with ThreadPoolExecutor(max_workers=len(ENCODINGS)) as executor:
+                futures = {}
+                for encoding in ENCODINGS:
+                    meta = encoding_rows[encoding]
+                    if meta["status"] != "success":
+                        local_rows.append(
+                            {
+                                "encoding": encoding,
+                                "solver": solver,
+                                **meta,
+                            }
+                        )
+                        continue
+                    cnf_path = f"/proc/{os.getpid()}/fd/{fds[encoding]}"
+                    future = executor.submit(
+                        call_solver,
+                        solver,
+                        cnf_path,
+                        timeout,
+                        memory_gb,
+                        semaphore,
+                    )
+                    futures[future] = encoding
+                for future in as_completed(futures):
+                    encoding = futures[future]
+                    measured = future.result()
+                    local_rows.append(
+                        {
+                            "encoding": encoding,
+                            "solver": solver,
+                            **encoding_rows[encoding],
+                            **measured,
+                        }
+                    )
+            return local_rows
+
+        with ThreadPoolExecutor(max_workers=len(solvers)) as executor:
+            futures = {
+                executor.submit(run_solver_encodings, solver): solver
+                for solver in solvers
+            }
+            for future in as_completed(futures):
+                solver_rows = future.result()
+                for row in solver_rows:
+                    rows.append(
+                        {
+                            "dataset": case["dataset"],
+                            "category": case["category"],
+                            "instance": case["instance"],
+                            "input": case["path"],
+                            "rows": str(num_rows),
+                            "cols": str(num_points),
+                            **row,
+                        }
+                    )
+    finally:
+        for fd in fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return rows
+
+
+def process_batch(
+    cases: list[dict[str, str]],
+    solvers: list[str],
+    timeout: int,
+    memory_gb: int,
+    solver_jobs: int,
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for case in cases:
+        print(
+            f"[worker {os.getpid()}] {case['instance']} "
+            f"solvers={len(solvers)} encodings={len(ENCODINGS)}",
+            flush=True,
+        )
+        rows.extend(
+            process_case(
+                case,
+                solvers,
+                timeout,
+                memory_gb,
+                solver_jobs,
+            )
+        )
+    return rows
+
+
+RAW_FIELDS = (
+    "run_id",
+    "dataset",
+    "category",
+    "instance",
+    "input",
+    "rows",
+    "cols",
+    "solver",
+    "encoding",
+    "status",
+    "time_s",
+    "wall_time_s",
+    "solutions",
+    "decisions",
+    "encoding_time_s",
+    "cnf_vars",
+    "cnf_clauses",
+    "exit_code",
+    "error",
+)
+BEST_FIELDS = (
+    "instance",
+    "category",
+    "solver",
+    "status",
+    "best_encoding",
+    "best_time_s",
+    "solutions",
+    "successful_encodings",
+    "timeouts",
+    "errors",
+    "error",
+)
+
+
+def write_raw(path: Path, rows: list[dict[str, str]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(
+            stream, fieldnames=RAW_FIELDS, extrasaction="ignore"
+        )
+        writer.writeheader()
+        writer.writerows(sorted(rows, key=lambda row: (
+            row["instance"], row["solver"], row["encoding"]
+        )))
+
+
+def aggregate(rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for row in rows:
+        grouped.setdefault((row["instance"], row["solver"]), []).append(row)
+    best_rows = []
+    for (instance, solver), group in sorted(grouped.items()):
+        successes = [row for row in group if row["status"] == "success"]
+        counts = {row["solutions"] for row in successes}
+        if len(counts) > 1:
+            status = "solution_mismatch"
+            best = None
+        elif successes:
+            status = "success"
+            best = min(
+                successes,
+                key=lambda row: (
+                    float(row["time_s"] or row["wall_time_s"]),
+                    ENCODINGS.index(row["encoding"]),
+                ),
+            )
+        elif any(row["status"] == "timeout" for row in group):
+            status = "timeout"
+            best = None
+        elif any(row["status"] == "memout" for row in group):
+            status = "memout"
+            best = None
+        else:
+            status = "error"
+            best = None
+        best_rows.append(
+            {
+                "instance": instance,
+                "category": group[0]["category"],
+                "solver": solver,
+                "status": status,
+                "best_encoding": best["encoding"] if best else "",
+                "best_time_s": (
+                    (best["time_s"] or best["wall_time_s"]) if best else ""
+                ),
+                "solutions": best["solutions"] if best else "",
+                "successful_encodings": str(len(successes)),
+                "timeouts": str(sum(row["status"] == "timeout" for row in group)),
+                "errors": str(
+                    sum(row["status"] not in ("success", "timeout") for row in group)
+                ),
+                "error": (
+                    "successful encodings disagree on model count"
+                    if len(counts) > 1
+                    else ""
+                ),
+            }
         )
 
-        output = (result.stdout or "") + (result.stderr or "")
-
-        if result.returncode != 0:
-            if "Memory" in output or "bad_alloc" in output or result.returncode < 0:
-                print(f"  [内存超出或崩溃] returncode={result.returncode}，可能超出了 15GB 限制。")
-                return "MEMOUT", "MEMOUT", "MEMOUT"
-            
-        time_val, sol_val, decisions_val = parse_output(output, solver_name)
-
-        if time_val is None and sol_val is None:
-            print(f"  [解析失败] returncode={result.returncode}")
-            return "ERR", "ERR", "ERR"
-
-        return time_val or "ERR", sol_val or "ERR", decisions_val or "-"
-
-    except subprocess.TimeoutExpired:
-        print(f"  [超时] 超过 {timeout} 秒限制。")
-        return "TO", "TO", "TO"
-    except Exception as e:
-        print(f"  [错误] 求解器运行异常: {e}")
-        return "ERR", "ERR", "ERR"
-
-
-def scan_instances(input_folders):
-    """扫描文件夹，提取所有 instance，并与它们的不同编码路径绑定"""
-    instance_map = {}
-
-    for folder in input_folders:
-        folder_path = Path(folder)
-        if not folder_path.exists() or not folder_path.is_dir():
-            print(f"[警告] 输入文件夹 {folder} 不存在或不是目录，跳过。")
-            continue
-
-        encoding = folder_path.name
-
-        for file_path in folder_path.glob("*.cnf"):
-            instance_name = file_path.stem
-            if instance_name not in instance_map:
-                instance_map[instance_name] = {}
-            instance_map[instance_name][encoding] = str(file_path.absolute())
-
-    return instance_map
+    summary = []
+    for solver in sorted({row["solver"] for row in best_rows}):
+        solver_rows = [row for row in best_rows if row["solver"] == solver]
+        wins = {}
+        for row in solver_rows:
+            encoding = row["best_encoding"]
+            if encoding:
+                wins[encoding] = wins.get(encoding, 0) + 1
+        summary.append(
+            {
+                "solver": solver,
+                "instances": len(solver_rows),
+                "success": sum(row["status"] == "success" for row in solver_rows),
+                "timeout": sum(row["status"] == "timeout" for row in solver_rows),
+                "errors": sum(
+                    row["status"] not in ("success", "timeout")
+                    for row in solver_rows
+                ),
+                "winning_encodings": json.dumps(wins, sort_keys=True),
+            }
+        )
+    return best_rows, summary
 
 
-def build_sorted_encodings(instance_map):
-    """确定输出 CSV 的编码列顺序"""
-    detected_encodings = set()
-    for enc_dict in instance_map.values():
-        detected_encodings.update(enc_dict.keys())
-
-    # sorted_encodings = [e for e in ENCODINGS if e in detected_encodings]
-    # for e in sorted(detected_encodings):
-    #     if e not in sorted_encodings:
-    #         sorted_encodings.append(e)
-
-    return sorted(list(detected_encodings))
-
-
-# =========================
-# 追加模式相关辅助函数
-# =========================
-def find_existing_csv(output_dir: str, solver_name: str):
-    """查找指定求解器最新的已存在 CSV 文件
-    文件名按 `_` 分割：results_<solver>_<date>_<time>.csv
-    """
-    output_path = Path(output_dir)
-    if not output_path.exists():
-        return None
-
-    candidates = []
-    for csv_file in output_path.glob("results_*.csv"):
-        parts = csv_file.stem.split('_')
-        if len(parts) >= 2 and parts[1] == solver_name:
-            candidates.append(csv_file)
-
-    if not candidates:
-        return None
-    # 按文件名排序（时间戳保证最新者在末尾）
-    return sorted(candidates)[-1]
-
-
-def load_existing_csv(csv_path: Path):
-    """读取已存在 CSV 的 headers 和已完成实例集合"""
-    completed = set()
-    headers = None
-    if not csv_path.exists():
-        return headers, completed
-
-    with open(csv_path, 'r', encoding='utf-8', newline='') as f:
-        reader = csv.reader(f)
-        try:
-            headers = next(reader)
-        except StopIteration:
-            return headers, completed
-        for row in reader:
-            if row and row[0]:
-                completed.add(row[0])
-    return headers, completed
-
-
-def parse_encodings_from_headers(headers):
-    """从 CSV headers 解析出编码顺序"""
-    if not headers:
-        return []
-    encs = []
-    for h in headers[1:]:
-        if h.endswith('_Time'):
-            enc = h[:-len('_Time')]
-            if enc not in encs:
-                encs.append(enc)
-    return encs
-
-
-# =========================
-# 实例处理 (含 -c 编码模式)
-# =========================
-def process_instance(solver_name, instance_map, instance, sorted_encodings,
-                     encoding_mode, timeout):
-    """处理单个实例的所有编码列，返回长度 = 3 * len(sorted_encodings) 的列表"""
-    row_segments = []
-
-    if encoding_mode == 'random':
-        available = [e for e in sorted_encodings if e in instance_map[instance]]
-        if not available:
-            return ['-'] * (3 * len(sorted_encodings))
-
-        chosen = random.choice(available)
-        print(f"    [random] 选中编码: {chosen}")
-        
-        # 决定运行顺序：先随机选中的，再剩余的
-        run_order = [chosen] + [e for e in available if e != chosen]
-
-        results = {}            # enc -> (t, s, d)
-        timed_out = False
-
-        for enc in run_order:
-            if timed_out:
-                # 已经有编码超时，剩余未跑的统一记 TO，节省时间
-                results[enc] = ('TO', 'TO', 'TO')
-                print(f"    [random] 跳过 {enc}（前序已超时，记 TO）")
-                continue
-
-            t, s, d = run_solver(solver_name, instance_map[instance][enc], timeout)
-            results[enc] = (t, s, d)
-            if t == 'TO':
-                timed_out = True
-        
-        # 按 sorted_encodings 列顺序输出
-        for enc in sorted_encodings:
-            if enc in results:
-                row_segments.extend(results[enc])
-            else:
-                # 该编码文件不存在
-                row_segments.extend(['-', '-', '-'])
-        return row_segments
-
-    elif encoding_mode in ENCODINGS:
-        # 指定单一编码：仅该编码运行，其余列填 '-'
-        for enc in sorted_encodings:
-            if enc == encoding_mode:
-                fp = instance_map[instance].get(enc)
-                if fp:
-                    t, s, d = run_solver(solver_name, fp, timeout)
-                    row_segments.extend([t, s, d])
-                else:
-                    row_segments.extend(['-', '-', '-'])
-            else:
-                row_segments.extend(['-', '-', '-'])
-        return row_segments
-
-    else:  # 'all' 默认：四种全部跑
-        for enc in sorted_encodings:
-            fp = instance_map[instance].get(enc)
-            if fp:
-                t, s, d = run_solver(solver_name, fp, timeout)
-                row_segments.extend([t, s, d])
-            else:
-                row_segments.extend(['-', '-', '-'])
-        return row_segments
-
-
-def main():
-    parser = argparse.ArgumentParser(description="批量运行 Model Counters")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "-i", "--input_folders",
-        nargs="+",
-        default=INPUT_FOLDERS,
-        help="包含 CNF 文件的输入文件夹列表，例: -i data/matrix"
+        "--solver",
+        action="append",
+        choices=("all", *SOLVER_ORDER),
+        help="solver to run; may be repeated; default runs all seven counters",
     )
-    parser.add_argument('-o', '--output_dir', type=str, default="./results",
-                        help="CSV 结果保存的输出目录")
-    parser.add_argument('-t', '--timeout', type=int, default=1500,
-                        help="单次求解的超时时间（秒），默认 1500")
-    parser.add_argument('-s', '--solver', type=str, default=None,
-                        choices=list(SOLVERS.keys()),
-                        help="指定运行单个求解器，默认全部运行（方便开多进程并行不同求解器）")
-    parser.add_argument('-a', '--append', action='store_true',
-                        help="追加模式：在已存在的 CSV 上追加，跳过已记录的实例")
-    parser.add_argument('-c', '--encoding', type=str, default='all',
-                        help="编码方式: 'all'(默认四种全跑) | 'random'(随机选一种，超时则其他统一记 TO) | 具体编码名 (bitwise/pairwise/ladder/matrix)")
-
+    parser.add_argument("--case-file", type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--timeout", type=int, default=1500)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--solver-jobs", type=int, default=4)
+    parser.add_argument("--memory-gb", type=int, default=12)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
-    # 校验 -c 取值
-    valid_encoding_modes = ['all', 'random'] + ENCODINGS
-    if args.encoding not in valid_encoding_modes:
-        parser.error(f"-c 参数无效: '{args.encoding}'，应为 {valid_encoding_modes} 之一")
+    if args.timeout < 1:
+        parser.error("--timeout must be >= 1")
+    if args.workers < 1 or args.batch_size < 1 or args.solver_jobs < 1:
+        parser.error("--workers, --batch-size, and --solver-jobs must be >= 1")
+    if args.memory_gb < 0:
+        parser.error("--memory-gb must be >= 0")
 
-    os.makedirs(args.output_dir, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    requested = args.solver or ["all"]
+    if "all" in requested:
+        solvers = list(SOLVERS)
+    else:
+        solvers = list(dict.fromkeys(requested))
+    missing = [solver for solver in solvers if solver not in SOLVERS]
+    if missing:
+        print(
+            "[error] unavailable solver(s): "
+            + ", ".join(missing)
+            + ".",
+            file=sys.stderr,
+        )
+        return 2
+    for solver in solvers:
+        config = SOLVERS[solver]
+        executable = Path(config.command[0])
+        if not shutil.which(str(executable)) and not executable.is_file():
+            print(f"[error] missing solver executable: {executable}", file=sys.stderr)
+            return 2
+        if config.requires_flow_cutter and not (MC_ROOT / "flow_cutter_pace17").is_file():
+            print(
+                "[error] sharpSAT-TD requires MC_BINS/flow_cutter_pace17",
+                file=sys.stderr,
+            )
+            return 2
 
-    print("=" * 50)
-    print(" 开始扫描测试实例...")
-    instance_map = scan_instances(args.input_folders)
-    instances = sorted(instance_map.keys())
-    print(f" 扫描完成，共找到 {len(instances)} 个唯一实例。")
-    print("=" * 50)
+    try:
+        cases = select_cases(args.case_file, args.limit)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir = args.output_dir or DEFAULT_RESULTS / (
+        f"rome3_counters_{run_id}"
+    )
+    output_dir = output_dir.resolve()
+    raw_path = output_dir / "mc_runs.csv"
+    if args.resume and not raw_path.is_file():
+        parser.error(f"--resume requested but {raw_path} does not exist")
 
-    if not instances:
-        print("[错误] 没有找到任何 .cnf 实例，程序结束。")
-        return
+    print(
+        f"instances={len(cases)} solvers={len(solvers)} encodings={len(ENCODINGS)} "
+        f"workers={args.workers} solver_jobs={args.solver_jobs}"
+    )
+    if args.dry_run:
+        for case in cases:
+            print(f"{case['instance']}: {case['path']}")
+        print("solvers: " + ", ".join(solvers))
+        print("encodings: " + ", ".join(ENCODINGS))
+        return 0
 
-    default_sorted_encodings = build_sorted_encodings(instance_map)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    existing_rows = []
+    if args.resume:
+        with raw_path.open(encoding="utf-8", newline="") as stream:
+            existing_rows = list(csv.DictReader(stream))
+    completed = {
+        (row["instance"], row["solver"], row["encoding"])
+        for row in existing_rows
+    }
+    pending_cases = []
+    for case in cases:
+        missing_jobs = [
+            solver
+            for solver in solvers
+            if any(
+                (case["instance"], solver, encoding) not in completed
+                for encoding in ENCODINGS
+            )
+        ]
+        if missing_jobs:
+            pending_cases.append((case, missing_jobs))
 
-    # 选择要跑的求解器
-    solvers_to_run = [args.solver] if args.solver else list(SOLVERS.keys())
-
-    print(f" 求解器: {', '.join(solvers_to_run)}")
-    print(f" 编码模式: {args.encoding}")
-    print(f" 追加模式: {'开启' if args.append else '关闭'}")
-    print("=" * 50)
-
-    for solver_name in solvers_to_run:
-        print(f"\n>>> 正在测试求解器: {solver_name}")
-
-        # 决定 CSV 路径、表头与编码列顺序
-        sorted_encodings = default_sorted_encodings
-        existing_csv = None
-        completed_instances = set()
-        write_header = True
-
-        if args.append:
-            existing_csv = find_existing_csv(args.output_dir, solver_name)
-            if existing_csv:
-                existing_headers, completed_instances = load_existing_csv(existing_csv)
-                csv_filename = str(existing_csv)
-                if existing_headers:
-                    existing_encs = parse_encodings_from_headers(existing_headers)
-                    if existing_encs:
-                        # 保持原有列顺序，避免错位
-                        sorted_encodings = existing_encs
-                    write_header = False
-                    print(f"  [追加] 已存在 CSV: {csv_filename}")
-                    print(f"  [追加] 编码列顺序沿用旧文件: {sorted_encodings}")
-                    print(f"  [追加] 已完成 {len(completed_instances)} 条记录，将跳过。")
-
-                    # 提示新检测到但旧文件没有的编码（会被丢弃）
-                    missing_in_old = [e for e in default_sorted_encodings if e not in sorted_encodings]
-                    if missing_in_old:
-                        print(f"  [追加][警告] 新检测到的编码 {missing_in_old} 不在旧 CSV 列中，将被忽略。")
-                else:
-                    print(f"  [追加] CSV 文件 {csv_filename} 为空，将写入表头。")
+    all_rows = list(existing_rows)
+    batch_size = args.batch_size
+    context = __import__("multiprocessing").get_context("spawn")
+    with ProcessPoolExecutor(
+        max_workers=args.workers,
+        mp_context=context,
+    ) as executor:
+        futures = {}
+        for offset in range(0, len(pending_cases), batch_size):
+            batch = pending_cases[offset : offset + batch_size]
+            first_solvers = batch[0][1]
+            if any(job_solvers != first_solvers for _, job_solvers in batch):
+                # Resume can leave different missing solvers per case. Submit
+                # one case in that uncommon path to keep result ownership clear.
+                for case, job_solvers in batch:
+                    future = executor.submit(
+                        process_batch,
+                        [case],
+                        job_solvers,
+                        args.timeout,
+                        args.memory_gb,
+                        args.solver_jobs,
+                    )
+                    futures[future] = [case]
             else:
-                csv_filename = os.path.join(
-                    args.output_dir, f"results_{solver_name}_{timestamp}.csv")
-                print(f"  [追加] 未找到该求解器的旧记录，新建 CSV: {csv_filename}")
-        else:
-            csv_filename = os.path.join(
-                args.output_dir, f"results_{solver_name}_{timestamp}.csv")
-
-        # 准备表头
-        headers = ["Instance"]
-        for enc in sorted_encodings:
-            headers.extend([f"{enc}_Time", f"{enc}_Solutions", f"{enc}_Decisions"])
-
-        file_mode = 'a' if (args.append and existing_csv) else 'w'
-
-        with open(csv_filename, file_mode, encoding='utf-8', newline='') as csvfile:
-            writer = csv.writer(csvfile)
-            if write_header:
-                writer.writerow(headers)
-
-            for idx, instance in enumerate(instances, 1):
-                if instance in completed_instances:
-                    print(f"  [{idx}/{len(instances)}] 跳过已完成: {instance}")
-                    continue
-
-                print(f"  [{idx}/{len(instances)}] 实例: {instance}")
-                row_data = [instance]
-                row_data.extend(
-                    process_instance(solver_name, instance_map, instance,
-                                     sorted_encodings, args.encoding, args.timeout)
+                future = executor.submit(
+                    process_batch,
+                    [case for case, _ in batch],
+                    first_solvers,
+                    args.timeout,
+                    args.memory_gb,
+                    args.solver_jobs,
                 )
-                writer.writerow(row_data)
-                csvfile.flush()
+                futures[future] = [case for case, _ in batch]
 
-        print(f"[*] 求解器 {solver_name} 的结果已保存至: {csv_filename}")
+        for future in as_completed(futures):
+            batch_cases = futures[future]
+            try:
+                batch_rows = future.result()
+            except Exception as error:
+                batch_rows = [
+                    {
+                        "dataset": case["dataset"],
+                        "category": case["category"],
+                        "instance": case["instance"],
+                        "input": case["path"],
+                        "rows": "",
+                        "cols": "",
+                        "solver": solver,
+                        "encoding": encoding,
+                        "status": "worker_error",
+                        "time_s": "",
+                        "wall_time_s": "",
+                        "solutions": "",
+                        "decisions": "",
+                        "encoding_time_s": "",
+                        "cnf_vars": "",
+                        "cnf_clauses": "",
+                        "exit_code": "",
+                        "error": str(error),
+                    }
+                    for case, job_solvers in [(case, jobs) for case, jobs in pending_cases
+                                              if case in batch_cases]
+                    for solver in job_solvers
+                    for encoding in ENCODINGS
+                ]
+                print(f"worker error: {error}", file=sys.stderr, flush=True)
+            for row in batch_rows:
+                row["run_id"] = run_id
+            all_rows.extend(batch_rows)
+            write_raw(raw_path, all_rows)
+            print(
+                f"completed batch {', '.join(case['instance'] for case in batch_cases)}",
+                flush=True,
+            )
+
+    write_raw(raw_path, all_rows)
+    best_rows, summary = aggregate(all_rows)
+    with (output_dir / "mc_best.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as stream:
+        writer = csv.DictWriter(stream, fieldnames=BEST_FIELDS)
+        writer.writeheader()
+        writer.writerows(best_rows)
+    with (output_dir / "mc_summary.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as stream:
+        writer = csv.DictWriter(
+            stream,
+            fieldnames=(
+                "solver",
+                "instances",
+                "success",
+                "timeout",
+                "errors",
+                "winning_encodings",
+            ),
+        )
+        writer.writeheader()
+        writer.writerows(summary)
+    config = {
+        "run_id": run_id,
+        "cases": len(cases),
+        "solvers": solvers,
+        "requested_but_unavailable": [],
+        "encodings": ENCODINGS,
+        "timeout_s": args.timeout,
+        "workers": args.workers,
+        "solver_jobs": args.solver_jobs,
+        "memory_gb": args.memory_gb,
+        "cnf_storage": "Linux memfd",
+        "best_rule": "minimum successful solver time; encoding order breaks ties",
+    }
+    (output_dir / "config.json").write_text(
+        json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"raw results: {raw_path}")
+    print(f"best results: {output_dir / 'mc_best.csv'}")
+    print(f"summary: {output_dir / 'mc_summary.csv'}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

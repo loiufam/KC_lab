@@ -1,0 +1,68 @@
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_a0cea/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_a0cea.dir/build.make CMakeFiles/cmTC_a0cea.dir/build
+gmake[1]: Entering directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+Building C object CMakeFiles/cmTC_a0cea.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -fPIE -o CMakeFiles/cmTC_a0cea.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: No such file or directory
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_a0cea.dir/build.make:78: CMakeFiles/cmTC_a0cea.dir/test_mpi.c.o] Error 1
+gmake[1]: Leaving directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+gmake: *** [Makefile:127: cmTC_a0cea/fast] Error 2
+
+
+
+The MPI test test_mpi for CXX in mode normal failed to compile with the following output:
+Change Dir: /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_4612c/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_4612c.dir/build.make CMakeFiles/cmTC_4612c.dir/build
+gmake[1]: Entering directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+Building CXX object CMakeFiles/cmTC_4612c.dir/test_mpi.cpp.o
+/usr/bin/c++  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -fPIE -o CMakeFiles/cmTC_4612c.dir/test_mpi.cpp.o -c /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/FindMPI/test_mpi.cpp
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/FindMPI/test_mpi.cpp:1:10: fatal error: mpi.h: No such file or directory
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_4612c.dir/build.make:78: CMakeFiles/cmTC_4612c.dir/test_mpi.cpp.o] Error 1
+gmake[1]: Leaving directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+gmake: *** [Makefile:127: cmTC_4612c/fast] Error 2
+
+
+
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_44195/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_44195.dir/build.make CMakeFiles/cmTC_44195.dir/build
+gmake[1]: Entering directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+Building C object CMakeFiles/cmTC_44195.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -fPIE -o CMakeFiles/cmTC_44195.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: No such file or directory
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_44195.dir/build.make:78: CMakeFiles/cmTC_44195.dir/test_mpi.c.o] Error 1
+gmake[1]: Leaving directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+gmake: *** [Makefile:127: cmTC_44195/fast] Error 2
+
+
+
+The MPI test test_mpi for CXX in mode normal failed to compile with the following output:
+Change Dir: /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_f9710/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_f9710.dir/build.make CMakeFiles/cmTC_f9710.dir/build
+gmake[1]: Entering directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+Building CXX object CMakeFiles/cmTC_f9710.dir/test_mpi.cpp.o
+/usr/bin/c++  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi -fPIE -o CMakeFiles/cmTC_f9710.dir/test_mpi.cpp.o -c /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/FindMPI/test_mpi.cpp
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/FindMPI/test_mpi.cpp:1:10: fatal error: mpi.h: No such file or directory
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_f9710.dir/build.make:78: CMakeFiles/cmTC_f9710.dir/test_mpi.cpp.o] Error 1
+gmake[1]: Leaving directory '/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/CMakeFiles/CMakeTmp'
+gmake: *** [Makefile:127: cmTC_f9710/fast] Error 2
+
+
+

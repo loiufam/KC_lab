@@ -1,0 +1,6 @@
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/CMakeFiles/sharpSAT.dir
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/CMakeFiles/edit_cache.dir
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/CMakeFiles/rebuild_cache.dir
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/flowcutter/CMakeFiles/libflowcutter.dir
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/flowcutter/CMakeFiles/edit_cache.dir
+/home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/3rdParty/sharpsat-td/build/flowcutter/CMakeFiles/rebuild_cache.dir

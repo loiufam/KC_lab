@@ -1,0 +1,2 @@
+/usr/bin/ar qc liblibflowcutter.a CMakeFiles/libflowcutter.dir/cell.cpp.o CMakeFiles/libflowcutter.dir/greedy_order.cpp.o CMakeFiles/libflowcutter.dir/list_graph.cpp.o CMakeFiles/libflowcutter.dir/tree_decomposition.cpp.o
+/usr/bin/ranlib liblibflowcutter.a

@@ -1,0 +1,2 @@
+/usr/bin/ar qc libsharpSAT.a CMakeFiles/sharpSAT.dir/src/preprocessor/graph.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/instance.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/oracle.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/preprocessor.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/subsumer.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/treewidth.cpp.o CMakeFiles/sharpSAT.dir/src/preprocessor/twpp.cpp.o CMakeFiles/sharpSAT.dir/src/decomposition.cpp.o CMakeFiles/sharpSAT.dir/src/clhash/clhash.c.o
+/usr/bin/ranlib libsharpSAT.a
