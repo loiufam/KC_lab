@@ -1,0 +1,41 @@
+{
+  "run_id": "20261215_231224",
+  "created_at": "2026-12-15T23:12:24+08:00",
+  "updated_at": "2026-12-15T23:47:04+08:00",
+  "cases": 138,
+  "solvers": [
+    "d4",
+    "sharpSAT-td",
+    "exactMC",
+    "ganak",
+    "dmc",
+    "countAntom",
+    "discount"
+  ],
+  "encodings": [
+    "pairwise",
+    "ladder",
+    "bitwise",
+    "matrix"
+  ],
+  "groups": [],
+  "cpu_slots": 16,
+  "max_mpi_jobs": 2,
+  "group_execution": "parallel",
+  "encoding_execution_per_solver": "parallel",
+  "python_processes": 1,
+  "timeout_s": 1500,
+  "memory_gb_per_process": 32,
+  "mpi_procs": 8,
+  "cnf_storage": "Linux memfd",
+  "solver_commands": {
+    "d4": "/home/lyh/projects/lyh/Alg_DXD/MC_BINS/d4 -mc {file}",
+    "sharpSAT-td": "/home/lyh/projects/lyh/Alg_DXD/MC_BINS/sharpSAT -decot 0.01 -decow 100 -tmpdir {tmpdir} -cs 3500 {file}",
+    "exactMC": "/home/lyh/projects/lyh/Alg_DXD/MC_BINS/exactMC ExactMC {file}",
+    "ganak": "/home/lyh/projects/lyh/Alg_DXD/MC_BINS/ganak --mode 0 --threads 1 --appmct 60 --arjun 0 --puura 0 --vivif 0 --td 0 {file}",
+    "dmc": "mpirun -np 8 --tag-output /home/lyh/projects/lyh/Alg_DXD/MC_BINS/DeMoniaC -dmc {file}",
+    "countAntom": "/home/lyh/projects/lyh/Alg_DXD/MC_BINS/countAntom --noThreads=1 {file}",
+    "discount": "mpirun -np 8 /home/lyh/projects/lyh/Alg_DXD/MC_BINS/discount/build/discount -m counter -i {file}"
+  },
+  "best_rule": "minimum successful solver time across selected encodings"
+}

@@ -56,7 +56,9 @@ def main():
                   if row['status'] != 'success' or int(row['solutions']) != 2]
         if failed:
             for row in failed:
-                print(row['solver'], row['encoding'], row['status'], row['exit_code'], row['error'])
+                print(row['solver'], row['encoding'], row['status'],
+                      f"exit={row['exit_code']} expected=2 actual={row['solutions']!r}",
+                      row['error'])
             sys.exit('Counter preflight failed')
         r.run_experiment(*args, saved, 30, 32, 8, 2, slots)
         print('[ok] 7 counters x 4 encodings, 2 models each, resume passed')

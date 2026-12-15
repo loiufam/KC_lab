@@ -59,13 +59,13 @@ SOLUTION_PATTERNS = {
     "sharpSAT-td": re.compile(r"c\s+s\s+exact\s+arb\s+int\s+(-?\d+)"),
     "exactMC": re.compile(r"Number of models:\s*(-?\d+)"),
     "ganak": re.compile(r"c\s+s\s+exact\s+arb\s+int\s+(-?\d+)"),
-    "dmc": re.compile(r"^s\s+(-?\d+)\s*$", re.MULTILINE),
+    # Open MPI --tag-output labels each line with [job,rank]<stream>.
+    "dmc": re.compile(r"\[\d+,0\]<stdout>:[ \t]*s[ \t]+(-?\d+)[ \t\r]*$", re.MULTILINE),
     "countAntom": re.compile(r"c\s+model count\.+:\s*(-?\d+)"),
     "discount": re.compile(r"^s\s+(-?\d+)\s*$", re.MULTILINE),
 }
 FALLBACK_SOLUTION_PATTERNS = {
     "ganak": re.compile(r"c\s+o\s+intermediate count:\s*(-?\d+)"),
-    "dmc": re.compile(r"\[MASTER\]\s*Expression evaluation:\s*(-?\d+)"),
 }
 DECISION_PATTERNS = {
     "d4": re.compile(r"c\s+Number of decision:\s*(\d+)"),
@@ -178,6 +178,7 @@ SOLVERS = {
             "mpirun",
             "-np",
             "{mpi}",
+            "--tag-output",
             str(MC_ROOT / "DeMoniaC"),
             "-dmc",
             "{file}",
@@ -279,6 +280,13 @@ def parse_output(solver: str, output: str) -> tuple[str, str, str]:
         solver, re.compile(r"(?!x)x")
     ).findall(clean)
     count_matches = SOLUTION_PATTERNS[solver].findall(clean)
+    if solver == "dmc":
+        # The master's expression value can differ from the final model count.
+        # Accept plain s lines for archived untagged output only.
+        if not re.search(r"\[\d+,\d+\]<std(?:out|err)>:", clean):
+            count_matches = re.findall(r"^s[ \t]+(-?\d+)[ \t\r]*$", clean, re.MULTILINE)
+        if len(set(count_matches)) != 1:
+            count_matches = []
     if not count_matches and solver in FALLBACK_SOLUTION_PATTERNS:
         count_matches = FALLBACK_SOLUTION_PATTERNS[solver].findall(clean)
     decision_matches = DECISION_PATTERNS.get(solver, re.compile(r"(?!x)x")).findall(

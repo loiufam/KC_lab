@@ -65,3 +65,16 @@ python3 -B rome3_3hosts/merge.py
 ```
 
 合并检查 9800 个唯一组合及分片归属，输出至 results/rome3_20261204_merged，包含 runs.csv、mc_best.csv、mc_summary.csv。已有合并目录不会覆盖。完整性检查不代表每项均求解成功。
+
+## dmc 间歇性计数异常
+
+旧版在缺少独立的 s 行时会误用 Expression evaluation。这是中间值，在本预检中可以为 1，最终模型数应为 2。修订版使用 Open MPI 4 的 --tag-output 识别 0 号进程的最终 s 行，缺失或冲突时不再使用中间值。更新运行器不会改变已启动的 Python 进程，也不会重新计算原 CSV。
+
+在 MC_BINS 下运行以下命令。第一条用带进程标记的输出验证四种编码，第二条用旧版输出方式对比，均只执行微型实例。
+
+```bash
+python3 -B rome3_3hosts/diagnose_dmc.py --repeat 5 --ranks 8 3
+python3 -B rome3_3hosts/diagnose_dmc.py --untagged --repeat 5 --ranks 8
+```
+
+每次生成独立 dmc_probe_* 目录，保存原始日志、CNF 和 MPI 环境。parsed 是修订版读到的结果，legacy 是未加标记时模拟旧版解析的结果。若有 CHECK，检查对应日志中的最终 s 行。若 0 号进程明确给出的最终值就不等于 2，应暂停使用该配置，保留对应日志调查求解器和 MPI 环境。不要将间歇通过视为问题已解决。
